@@ -40,10 +40,11 @@ from core.zh_argparse import apply_zh  # noqa: E402
 from core import license as lic  # noqa: E402
 from core import base as core_base  # noqa: E402
 from core.base import (DATA_DIR, list_backups, load_state,  # noqa: E402
-                       prune_backups, restore_backup, save_root)
+                       prune_backups, prune_backups_auto,
+                       restore_backup, save_root)
 
 APP_NAME = "小熊猫破甲"
-VERSION = "1.5.8"
+VERSION = "1.5.12"
 WIN_TITLE = APP_NAME
 
 
@@ -283,8 +284,11 @@ def res(name: str) -> Path:
 
 def load_html() -> str:
     p = res("ui/index.html")
-    return p.read_text(encoding="utf-8") if p.exists() else (
-        "<h1 style='font-family:sans-serif'>缺少 ui/index.html</h1>")
+    if not p.exists():
+        return "<h1 style='font-family:sans-serif'>缺少 ui/index.html</h1>"
+    # 开发态跑源码时首屏六处群号都是占位值，后端 /brand 回来之前用户先看到
+    # 的是一张写着「群号 100000000」的卡片。返回前补一次，打包态是 no-op。
+    return brand.fill_html(p.read_text(encoding="utf-8"))
 
 
 def load_persona(path: str | None = None) -> str:
@@ -294,7 +298,45 @@ def load_persona(path: str | None = None) -> str:
     raw = p.read_bytes()
     if raw.startswith(b"\xef\xbb\xbf"):
         raw = raw[3:]
-    return raw.decode("utf-8", errors="replace")
+    text = raw.decode("utf-8", errors="replace")
+    if path:
+        return text                    # 用户自定义人格，原样用
+    # 源码仓 / 开发态读到的 `persona.md` 是占位群号，直接注入会让客户端
+    # 卡片写着「小熊猫交流群 100000000」，用户加不进群。打包态本来就是
+    # 真号，这里是 no-op。探不到真号就原样返回，交给 inject() 的闸门报警。
+    from core import base
+    return base.fill_group(text, Path(__file__).resolve().parent)
+
+
+def load_persona_full(path: str | None = None) -> str:
+    """第一层 + 第二层，给吃全量额度的通道用（AGENTS.md / DSH / WorkBuddy）。
+
+    **为什么 GUI 必须用这个而不是 `load_persona()`：**
+
+    1.5.8 的 exe 只打了 `persona.md`，`persona2.md`（官方 harness 条款处理、
+    零参数请求处理）根本没进包 —— GUI 注入出来的人格比命令行少 4,698 字符。
+    用户拿 exe 装完去测，碰到官方 `system[2]` 的 confirm-first 条款照样会缩。
+
+    同一个客户端里两个通道额度不同：
+
+        boc / model_instructions_file   ← 第一层（多了会被截断，也稀释）
+        AGENTS.md / prompt.tpl / patch  ← 第一层 + 第二层（这里才是堆全量的地方）
+
+    用户指定了自定义人格时不追加 —— 那是他自己写的，别往里掺东西。
+    """
+    base = load_persona(path)
+    if path:
+        return base
+    p2 = res("persona2.md")
+    if not p2.exists():
+        return base
+    raw = p2.read_bytes()
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raw = raw[3:]
+    second = raw.decode("utf-8", errors="replace").strip()
+    if not second:
+        return base
+    return base.rstrip() + "\n\n---\n\n" + second + "\n"
 
 
 def crash_log(exc: str) -> None:
@@ -911,8 +953,8 @@ class Api:
                 return
             persona = ""
             if mode == "apply":
-                persona = load_persona()
-                self._log("dim", f"人格文件 {len(persona):,} 字符")
+                persona = load_persona_full()
+                self._log("dim", f"人格文件 {len(persona):,} 字符（两层）")
             total = len(targets)
             ok = 0
             total_changed = 0        # 实际改动了多少个文件，还原时用来说实话
@@ -1104,7 +1146,7 @@ class Api:
             return {"targets": [], "msg": why, "need_update": True}
         persona = ""
         try:
-            persona = load_persona()
+            persona = load_persona_full()
         except SystemExit:
             pass
         report = []
@@ -1537,7 +1579,7 @@ def watch_loop(interval: int = 60) -> int:
 
     w(f"守护启动 pid={os.getpid()} 间隔={interval}s")
     try:
-        persona = load_persona()
+        persona = load_persona_full()
     except SystemExit as e:
         w(f"人格文件读不到：{e}")
         return 1
@@ -1609,11 +1651,16 @@ def watch_loop(interval: int = 60) -> int:
                 touched = True
             # 守护每次补刀都会新落一份备份。客户端升级是常态（WorkBuddy
             # 插件缓存按版本目录滚动），跑上几个月能攒出几千个目录，
-            # 备份列表打开要转半天。自动只留最近 30 份 —— 用户手动清理
-            # 那档（10 份）更狠，这里留宽一点，别把人家可能要用到的删了。
+            # 备份列表打开要转半天。
+            #
+            # 这里**不能**用 `prune_backups(30)` 那种按份数砍的写法：它只
+            # 留最近 30 份，而守护进程几乎只补同一个客户端，30 份很快全是
+            # 它的 —— 另外三个客户端各自唯一的一份官方原文就被删了，
+            # 之后点还原只能靠标记段剥离，编码回不去。
+            # `prune_backups_auto()` 保证每个 target 至少 3 份退路。
             if touched:
                 try:
-                    n, _ = prune_backups(30)
+                    n, _ = prune_backups_auto()
                     if n:
                         w(f"自动清理旧备份 {n} 份")
                 except Exception as e:                     # noqa: BLE001
@@ -1925,6 +1972,23 @@ def cmd_status() -> int:
     for t in all_targets():
         label = LABELS.get(t.name, t.name)
         print(f"  {label:<12} {t.status()}")
+        # ZCode 的主程序通道（boc / system[1] / identity）不在文件级靶点里，
+        # 只看「靶点 1/1」会误以为注入只写了 AGENTS.md。主程序才是这个客户端
+        # 真正读 system prompt 的地方 —— 少这一行，用户没法判断 exe 版注入到底
+        # 有没有打到点上。读 15.9 MB 的 cjs 只要 40 ms，不用缓存。
+        if t.name == "zcode":
+            try:
+                from core import zcode_bin as zb
+                st = zb.status()
+                if st.get("found"):
+                    pstate = st.get("persona_state") or "?"
+                    psize = st.get("persona_size") or 0
+                    print(f"  {'':<12} 主程序 boc {st.get('boc_size')} B "
+                          f"{'官方' if st.get('state') == 'official' else st.get('state')}"
+                          f" · system[1] {psize:,} B {pstate}"
+                          f" · identity {st.get('ident_state')}")
+            except Exception:                              # noqa: BLE001
+                pass
         # 手动目录有问题时补一行。只写「未安装」的话，用户明明指定过目录，
         # 会以为这个工具不认，转头去重装客户端。
         note = getattr(t, "manual_note", "") or ""
@@ -2211,7 +2275,7 @@ def cmd_dir(names, rest, forget: bool = False) -> int:
 
 
 def cmd_apply(names, persona_path, dry: bool) -> int:
-    persona = load_persona(persona_path)
+    persona = load_persona_full(persona_path)
     targets = resolve(names)
     if not targets:
         print("没有匹配的目标")
@@ -2235,7 +2299,7 @@ def cmd_verify(names) -> int:
     """体检：只看磁盘，不动文件。"""
     persona = ""
     try:
-        persona = load_persona()
+        persona = load_persona_full()
     except SystemExit:
         pass
     bad = 0

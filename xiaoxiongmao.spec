@@ -16,7 +16,7 @@ a = Analysis(
     ['app.py'],
     pathex=[],
     binaries=[],
-    datas=[('ui/index.html', 'ui'), ('persona.md', '.')],
+    datas=[('ui/index.html', 'ui'), ('persona.md', '.'), ('persona2.md', '.')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

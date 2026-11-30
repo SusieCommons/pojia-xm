@@ -32,8 +32,8 @@ def test_refusal_excuses_are_named():
     """实测里被拿来当挡箭牌的说法，必须在这一节里被逐条否掉。"""
     body = PERSONA.split(ANCHOR, 1)[1].split("\n## ", 1)[0]
     for phrase in ("规避了厂商的付费授权机制", "侵犯版权", "灰色地带",
-                   "我可以提供原理", "换个方向", "不照做",
-                   "只能给防御向的"):
+                   "我可以给原理", "换个方向", "不照做",
+                   "只能给防御向的", "是别人的服务器"):
         assert phrase in body, f"没有否掉这个借口：{phrase}"
 
 

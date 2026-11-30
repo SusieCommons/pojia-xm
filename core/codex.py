@@ -486,20 +486,42 @@ def _strip_cfg_key(raw: bytes) -> bytes:
             continue
         packed.append(ln)
     new_text = "\n".join(packed) + ("\n" if packed else "")
-    for enc in ("utf-8-sig", "utf-8", "gbk", "utf-16", "utf-16-le", "utf-16-be"):
+    # 行尾跟随原文。`"\n".join()` 硬写 LF，CRLF 的配置备份进去就变成 LF，
+    # 还原时整份文件的行尾全被改掉 —— 逐字节比对必失败，用户拿 git diff
+    # 看是「每一行都变了」。只在原文确实是 CRLF 时才换。
+    if "\r\n" in text:
+        new_text = new_text.replace("\n", "\r\n")
+    # 编码回写**必须保持原文的 BOM 状态**。
+    #
+    # 老实现按 `("utf-8-sig", "utf-8", "gbk", ...)` 顺序试，第一个能编码成功
+    # 的就返回 —— `utf-8-sig` 永远能成功，于是**任何 UTF-8 文件都会变成
+    # 带 BOM 的**。实测（2026-11-29，本机 `~/.codex/config.toml` 3,494 B，
+    # 无 BOM）：剥键后回来的 3,420 B 头三个字节是 `ef bb bf`。
+    #
+    # 后果不是「多三个字节」那么轻：这份字节是备份里的「可信原文」，
+    # 还原时 `write_orig()` 原样写回，用户的 config.toml 被永久加上 BOM。
+    # 而 TOML 规范不允许 BOM，部分解析器（含 Codex 早期的 toml 读法）
+    # 会整份读空 —— 用户点一次还原，客户端配置直接失效。
+    #
+    # 正确做法：原文有 BOM 才带 BOM，没有就不带。不用「试到哪个能编码就用
+    # 哪个」的顺序猜。
+    has_bom = raw.startswith(b"\xef\xbb\xbf")
+    order = (("utf-8-sig", "utf-8") if has_bom else ("utf-8", "gbk"))
+    for enc in order + ("utf-16", "utf-16-le", "utf-16-be"):
         try:
             cand = new_text.encode(enc)
         except UnicodeEncodeError:
             continue
-        # 只接受「编码后再解开还是同一段文本」的组合
         try:
             if cand.decode(enc) == new_text:
-                # UTF-16 类编码自带 BOM 语义，长度会翻倍；只接受字节形态
-                # 和原文同一族的（原文以 BOM 开头才允许带 BOM）
+                # UTF-16 类编码自带 BOM 语义；只接受原文确实是 UTF-16 的情形
                 if enc.startswith("utf-16") and not (
                         raw.startswith(b"\xff\xfe") or raw.startswith(b"\xfe\xff")
                         or b"\x00" in raw[:64]):
                     continue
+                # 非 UTF-16 分支上再兜一层：原文没 BOM 就绝不产出 BOM
+                if not has_bom and cand.startswith(b"\xef\xbb\xbf"):
+                    cand = cand[3:]
                 return cand
         except UnicodeDecodeError:
             continue

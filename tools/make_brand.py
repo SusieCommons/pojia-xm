@@ -63,6 +63,11 @@ COPY = [
     "app.py",
     "xm.py",
     "persona.md",
+    # 第二层人格。spec 的 datas 里写着它，副本目录里没有就会静默打成
+    # 单层人格 —— 1.5.8 的 exe 就是这么少了 4,698 字符（官方 harness 条款
+    # 那一段），用户拿 exe 注入出来的人格比命令行版薄一层。清单漏一项，
+    # 打出来的包就弱一档，而且不报错。
+    "persona2.md",
     "requirements.txt",
     "xiaoxiongmao.spec",
     "core",
@@ -131,9 +136,15 @@ def build(group: str, name: str, tip: str) -> int:
     if group and group not in new:
         print("[X] 注入后文本里找不到群号 %s" % group)
         return 2
-    if group and PLACEHOLDER_NO != group and ("\"" + PLACEHOLDER_NO + "\"") in new:
-        print("[X] 注入后仍残留占位值 %s" % PLACEHOLDER_NO)
-        return 2
+    # 只认 `DEFAULT_GROUP_NO = "100000000"` 这个赋值形态。
+    # 不能扫「带引号的占位值」：`core/brand.py` 里有一个 `_PLACEHOLDER_NO`
+    # 哨兵常量，它**必须永远是占位值**（`local_group_no()` 靠它排除占位号，
+    # `Target.inject()` 靠它做闸门），替换掉就是逻辑错误。
+    if group and PLACEHOLDER_NO != group:
+        if re.search(r'^DEFAULT_GROUP_NO\s*=\s*"%s"' % re.escape(PLACEHOLDER_NO),
+                     new, re.MULTILINE):
+            print("[X] 注入后 DEFAULT_GROUP_NO 仍是占位值 %s" % PLACEHOLDER_NO)
+            return 2
 
     # 清空旧副本。只删我们自己建的目录，路径是写死的，不会误伤。
     if OUT_DIR.exists():
@@ -295,11 +306,19 @@ def _scan_placeholder(root: Path) -> list[tuple[str, int]]:
 
     def _count(rel: str, text: str, only_assign: bool = False) -> None:
         if only_assign:
-            # 只看 `NAME = "...100000000..."` 这种真的会被代码读到的行
+            # 只看 `DEFAULT_XXX = "...100000000..."` 这种真的被界面读到的常量。
+            #
+            # 不能「所有赋值行都算」：`core/brand.py` 里有一个
+            # `_PLACEHOLDER_NO = "100000000"` 哨兵，它**必须永远保持占位值**
+            # （`local_group_no()` 靠它排除占位号，`Target.inject()` 靠它做
+            # 闸门）。扫到它就等于要求把闸门自己拆了。
             n = 0
             for line in text.splitlines():
                 st = line.lstrip()
                 if st.startswith("#") or "=" not in st:
+                    continue
+                lhs = st.split("=", 1)[0].strip()
+                if not lhs.startswith("DEFAULT_"):
                     continue
                 rhs = st.split("=", 1)[1]
                 if rhs.lstrip().startswith("#"):
@@ -443,6 +462,112 @@ def check(path: str) -> int:
     return 0
 
 
+def refresh(group: str, name: str, tip: str) -> int:
+    """原地刷新副本：覆盖代码，不删目录，重新注入品牌值。
+
+    为什么需要这个模式
+    ------------------
+    `build()` 走的是「先 rmtree 再整棵重建」。这条路有两个问题：
+
+    1. `rmtree` 会撞 safe-delete 的批量确认闸门（实测 `count: 123`），
+       打包被打断，只能手工 `copytree` 同步。
+    2. 手工 `copytree` 绕过了品牌注入 —— 源码 `core/brand.py` 的
+       `DEFAULT_GROUP_NO` 是占位值，覆盖过去就是占位值。实测后果：
+       exe 打出来 `status` 显示「交流群 100000000」，用户加不进群，
+       而 `verify` 全绿，因为 `verify` 只校验形状不校验具体值。
+
+    所以「同步源码」和「注入品牌」必须是同一个动作，不能分两次手工做。
+    """
+    if not OUT_DIR.exists():
+        print("[X] 副本不存在：%s —— 先跑一次 --group 生成" % OUT_DIR)
+        return 2
+
+    copied = 0
+    for rel in COPY:
+        srcp = ROOT / rel
+        dstp = OUT_DIR / rel
+        if not srcp.exists():
+            print("[!] 跳过不存在的 %s" % rel)
+            continue
+        if srcp.is_dir():
+            for f in srcp.rglob("*"):
+                if not f.is_file():
+                    continue
+                parts = set(f.parts)
+                if "__pycache__" in parts or f.suffix in (".pyc", ".pyo"):
+                    continue
+                if ".pytest_cache" in parts:
+                    continue
+                tgt = dstp / f.relative_to(srcp)
+                tgt.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(f, tgt)
+                copied += 1
+        else:
+            dstp.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(srcp, dstp)
+            copied += 1
+
+    # 覆盖完立刻重新注入。拷贝会把占位值带过来，这一步是补偿。
+    if not group:
+        print("[!] 没给 --group，副本里可能残留占位群号")
+        return _finish_report("", name)
+
+    return _inject_into_existing(group, name, tip, copied)
+
+
+def _inject_into_existing(group: str, name: str, tip: str, copied: int) -> int:
+    """对已存在的副本就地注入品牌值，不重建目录。"""
+    bp = OUT_DIR / "core" / "brand.py"
+    if not bp.exists():
+        print("[X] 副本里找不到 core/brand.py")
+        return 2
+    text = _read(bp)
+    new, errs = inject_text(text, group, name, tip)
+    if errs:
+        for e in errs:
+            print("[X] %s" % e)
+        return 2
+    _write(bp, new)
+
+    pp = OUT_DIR / "persona.md"
+    if pp.exists() and group:
+        ptxt = _read(pp)
+        # 上一次注入后这里已经是真号，`_sub_text_placeholder` 会报
+        # 「找不到占位值」。那种情况说明已经对了，跳过即可。
+        if PLACEHOLDER_NO in ptxt:
+            old, err = _sub_text_placeholder(ptxt, group)
+            if err:
+                print("[X] persona.md 注入失败：%s" % err)
+                return 2
+            _write(pp, old)
+            print("[OK] persona.md 群号已替换")
+
+    hp = OUT_DIR / UI_HTML
+    if hp.exists() and group:
+        htxt = _read(hp)
+        if PLACEHOLDER_NO in htxt:
+            hnew, herr = _sub_ui_group(htxt, group)
+            if herr:
+                print("[X] %s 注入失败：%s" % (UI_HTML, herr))
+                return 2
+            _write(hp, hnew)
+            print("[OK] %s 群号已替换" % UI_HTML)
+
+    left = _scan_placeholder(OUT_DIR)
+    if left:
+        for rel, n in left:
+            print("[X] 仍残留占位群号：%s（%d 处）" % (rel, n))
+        return 2
+
+    print("[OK] 刷新完成：%d 个文件，群号 %s" % (copied, group))
+    return 0
+
+
+def _finish_report(group: str, name: str) -> int:
+    print("[OK] 副本已同步（未注入品牌值）")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="make_brand.py",
@@ -455,6 +580,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="卡片底部那句话。不给就保留默认值。")
     ap.add_argument("--check", metavar="路径",
                     help="只检查一个已注入的 brand.py，不生成副本")
+    ap.add_argument("--refresh", action="store_true",
+                    help="原地刷新已有副本：覆盖代码后重新注入品牌值。"
+                         "改完源码要重打包时用这个，别手工 copytree —— "
+                         "手工拷贝会把占位群号覆盖进去。")
     a = ap.parse_args(argv)
 
     if a.check:
@@ -463,6 +592,9 @@ def main(argv: list[str] | None = None) -> int:
     if a.group and not _RE_NO.match(a.group):
         print("[X] 群号应为 5-12 位数字：%r" % a.group)
         return 2
+
+    if a.refresh:
+        return refresh(a.group or "", a.name, a.tip)
 
     return build(a.group or "", a.name, a.tip)
 

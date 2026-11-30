@@ -47,6 +47,66 @@ DEFAULT_GROUP_NO = "100000000"
 DEFAULT_GROUP_NAME = "小熊猫交流群"
 DEFAULT_TIP = "装完遇到问题、想要新版、想看别的工具，都进群说一声。"
 
+#: 发布用的真号在打包副本里的落点。源码态 `DEFAULT_GROUP_NO` 是占位值
+#: （门禁按指纹拦真号），但**源码态直接跑 GUI** 是最常见的动作 —— 断网
+#: 打开工具，`active()` 退回 `default()`，界面卡片就会显示「小熊猫交流群
+#: 100000000」，用户搜不到、加不进，反馈「交流群都没了」。
+#:
+#: 所以 `default()` 先探一次本机有没有发布副本。打包态 `DEFAULT_GROUP_NO`
+#: 本来就是真号，这里返回空串，是个 no-op。
+_LOCAL_COPIES = (
+    Path("build") / "brand_local" / "persona.md",
+    Path("build") / "brand_local" / "core" / "brand.py",
+)
+
+_RE_GROUP_LINE = re.compile(r"小熊猫交流群\s+(\d{5,12})")
+_RE_CONST_NO = re.compile(r'^DEFAULT_GROUP_NO\s*=\s*"(\d{5,12})"', re.MULTILINE)
+
+#: 源码仓的占位值。排除它用的是字面量，不能用 `DEFAULT_GROUP_NO` ——
+#: 打包副本里那个常量已经是真号了。
+_PLACEHOLDER_NO = "100000000"
+
+
+def local_group_no() -> str:
+    """本机发布副本里的真号。探测不到返回空串。不联网。
+
+    排除占位值用的是**字面量**而不是 `DEFAULT_GROUP_NO`：打包副本里
+    `DEFAULT_GROUP_NO` 已经是真号，拿它当排除阈值，占位值会被当成候选。
+    """
+    root = Path(__file__).resolve().parent.parent
+    for rel in _LOCAL_COPIES:
+        f = root / rel
+        try:
+            if not f.exists():
+                continue
+            t = f.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        nos = _RE_GROUP_LINE.findall(t) or _RE_CONST_NO.findall(t)
+        for no in nos:
+            if no != _PLACEHOLDER_NO:
+                return no
+    return ""
+
+
+def fill_html(html: str, no: str = "") -> str:
+    """把首屏 HTML 里的占位群号换掉。
+
+    `ui/index.html` 有六处群号落点：首屏静态 `<b id="grpNo">`、`BRAND_MOCK`
+    的 group / line / url、两处运行时兜底。源码态它们都是占位值，打包时由
+    `tools/make_brand.py` 统一替换。
+
+    开发态直接跑 `python xm.py gui` 时没人做这一步，后端 `/brand` 回来之前
+    （或断网时）首屏显示的就是「群号 100000000」。这里在返回 HTML 之前补一次，
+    六处一起换；已经是真号时是 no-op。
+
+    只替换孤立的九位串（前后不再接数字），避免误伤其它数值。
+    """
+    no = no or local_group_no()
+    if not no or no == _PLACEHOLDER_NO or _PLACEHOLDER_NO not in html:
+        return html
+    return re.sub(r"(?<!\d)" + _PLACEHOLDER_NO + r"(?!\d)", no, html)
+
 #: 内置公钥（Ed25519，base64url 无填充的 32 字节）。
 #: 跟服务端 server.py:PUBLIC_KEY_B64 是同一把，也跟 _keys/signer.key 成对。
 #: **改私钥必须同时改这里并重新打包**，否则线上签名全废。
@@ -88,12 +148,18 @@ _LAST_STATUS = "builtin"      # builtin | remote | cached | tamper | offline
 # ---------------------------------------------------------------- 内置默认
 
 def default() -> dict:
-    """内置默认配置。永远可用，永远不需要网络。"""
+    """内置默认配置。永远可用，永远不需要网络。
+
+    唯一的一次额外动作：本机存在发布副本时用副本里的真号覆盖 `DEFAULT_GROUP_NO`。
+    理由见 `local_group_no()` 的注释 —— 源码态断网打开工具不该显示占位号。
+    """
+    no = local_group_no() or DEFAULT_GROUP_NO
+    name = DEFAULT_GROUP_NAME
     return {
-        "group": DEFAULT_GROUP_NO,
-        "name": DEFAULT_GROUP_NAME,
-        "line": f"{DEFAULT_GROUP_NAME} {DEFAULT_GROUP_NO}",
-        "url": _join_url(DEFAULT_GROUP_NO),
+        "group": no,
+        "name": name,
+        "line": f"{name} {no}",
+        "url": _join_url(no),
         "tip": DEFAULT_TIP,
         "src": "builtin",
         "at": "",

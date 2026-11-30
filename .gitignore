@@ -61,8 +61,17 @@ _revert_before*/
 _revert_after*/
 _rt/
 _rt_wb/
+# 接管前快照：WorkBuddy 25 个靶点的官方副本，含官方公网 IP 与本机绝对路径
+_snapshot/
 # 第三方参考包（研究用，不入库）
 _ref/
+# 竞品资料归档：含对方 48 KB 人格原文与自检文件，不入库
+_archive/
+# 真机调试副本：_zt/zcode_dbg.cjs 是 ZCode 主程序副本（15 MB），
+# _zt/creds_plain.json 是解出来的明文 access_token —— 两条都不能进库
+_zt/
+# 真机探针脚本：一次性排查用，带本机绝对路径与第三方端点
+_z*.py
 
 # 编辑器
 .vscode/
@@ -78,6 +87,7 @@ _soul_const.txt
 
 # 本机真机验证脚本：带第三方中转地址与本机路径，只在本机跑，不入库
 tools/lab_*.py
+tools/_run_*.py
 tools/_probe_*.py
 tools/_verify_*.py
 tools/_cmd_probe_one.py
@@ -86,3 +96,12 @@ tools/probe_api.py
 
 # 版本号升级脚本：每次发版一次性用，改完即弃
 tools/bump_1*.py
+
+# 临时抓取 / 会话解包 / 对比样本，一律不入库
+_scratch/
+_zt/
+_dbgdata/
+# 单点复测输出：含真实 provider 地址与模型原始回复
+_rep_out.txt
+_rep_*.txt
+_rep_*.log

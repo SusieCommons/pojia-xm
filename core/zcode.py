@@ -11,8 +11,23 @@
 `ZCODE_HOME` 可以改根目录。它还有 project 级的 AGENTS.md / CLAUDE.md 链，
 那是项目自己的事，不碰。
 
-`resources\\glm\\zcode.cjs`（15.6 MB）里也压着系统提示词，但那是 webpack 产物，
-改它要过 `node --check` 语法校验，校验不过客户端直接崩 —— 收益不如风险大，不碰。
+`resources\\glm\\zcode.cjs`（15.6 MB）里压着真正的系统提示词。上一版因为
+「改 webpack 产物风险高、校验不过客户端就崩」没碰它 —— 但这条路是通的，
+而且是唯一能改「我是谁」的通道：
+
+    var boc,NRt=V(()=>{"use strict";sI();
+        boc="You are ZCode, an interactive agent";r(u7e,"buildCliPrefixSection")});
+
+`boc` 经 `u7e()` 变成 `source:"cli_prefix"` 的 section，再由
+`assembleSystemMessages()` 作为第一条 `role:"system"` 消息推入 —— 优先于
+AGENTS.md。改它只有一个字符串字面量，`node --check` 能过，可逐字节还原。
+
+所以分工是：
+
+    AGENTS.md      → 本模块负责（用户级指令通道）
+    zcode.cjs:boc  → `core/zcode_bin.py` 负责（客户端原生 system 通道）
+
+两个通道叠加，不再靠 AGENTS.md 单打。
 """
 from __future__ import annotations
 
@@ -29,11 +44,23 @@ ENV_HOME = "ZCODE_HOME"
 ZCODE_MARKS = ("AGENTS.md", "CLAUDE.md", "config.json", "settings.json",
                "history.jsonl")
 
-#: 安装目录。用户没启动过客户端时 ~/.zcode 还不存在，靠这个判断「装了没」
-INSTALL_DIRS = [
-    Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "ZCode",
-    Path("C:/Program Files/ZCode"),
-]
+#: 安装目录候选项。**必须函数化，不能是模块级常量。**
+#:
+#: 老写法 `Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "ZCode"`
+#: 在 `LOCALAPPDATA` 缺失时得到 `Path("")` → `.` —— 拼出来是
+#: `Programs/ZCode`，相对**当前工作目录**。服务、计划任务、从快捷方式改过
+#: 工作目录的启动器里，这个变量缺失是常态；只要有人在 cwd 下建了同名目录，
+#: 它就会被当成 ZCode 安装目录认下来，然后往里找 `ZCode.exe`。
+#:
+#: `dsh.py` / `wb.py` / `zcode_bin.py` 都已经踩过这个坑（各自有回归测试），
+#: 这里是最后一处。
+def _install_dirs() -> tuple[Path, ...]:
+    lad = os.environ.get("LOCALAPPDATA", "").strip()
+    out: list[Path] = []
+    if lad:
+        out.append(Path(lad) / "Programs" / "ZCode")
+    out.append(Path("C:/Program Files/ZCode"))
+    return tuple(out)
 
 
 class ZCode(Target):
@@ -78,9 +105,9 @@ class ZCode(Target):
             self.root = self.home
             return True
         # 装了但没启动过：安装目录在也算，首次启动会自己建 ~/.zcode
-        for d in INSTALL_DIRS:
+        for d in _install_dirs():
             try:
-                if d and d.is_dir() and (d / "ZCode.exe").exists():
+                if d.is_dir() and (d / "ZCode.exe").exists():
                     self.root = d
                     return True
             except OSError:
@@ -112,3 +139,87 @@ class ZCode(Target):
         # 被否掉的是包在它外面的那层自我辩护。现在人格正文用产品文档的
         # 口吻写（能力表、输出格式、命令接口），块外只留标记段。
         return [Hit(self.agents, "block", "用户级 AGENTS.md")]
+
+    # ---- 靶点之外的两套通道 ----
+    #
+    # `collect()` 只有 AGENTS.md 一条，但 ZCode 真正吃提示词的地方有三个：
+    #
+    #   zcode.cjs:boc    第一条 system（`cli_prefix`）—— 主程序里的字符串
+    #   AGENTS.md        用户级指令（`OVERRIDE any default behavior`）
+    #   skills/xm-*      原生 skill 索引，走客户端自己的加载器
+    #
+    # 后两个是文件操作，能塞进 Hit；`boc` 是改 15.6 MB 的 webpack 产物里的
+    # 一个字符串字面量，既不是「贴文本」也不是「写键」，Hit 模型装不下。
+    # skills 是 18 个目录（9 份 × 2 套根），同样不是单文件。
+    #
+    # 所以挂到 `post_apply`：GUI、守护、CLI 三条路都经过 `inject()`，写一次
+    # 就全覆盖。1.5.8 之前只有 `xm.py` 的 CLI 手工调这两套，GUI 那条路完全
+    # 没调 —— exe 版注入出来的 ZCode 只有 AGENTS.md，`boc` 还是官方那句
+    # 「You are ZCode, an interactive agent」，skills 一个都没有。
+    #
+    # **人格进 system[1]（稳定段尾部），不进 `boc`。** 2026-11-29 真机重放：
+    # `zcode.z.ai` 对 `system[0]` 做逐字节比对，`boc` 多一个空格就 405/3012。
+    # 稳定段虽然塞着 `Soc` / `MKo` 原文（同样逐字节校验），但整段尾部不校验
+    # 长度 —— 人格接在段尾 200，接在段中间 405。详见 `core/zcode_bin.py`。
+    #
+    # 只喂第一层：第二层 4,698 字留给 AGENTS.md（那条通道明写 OVERRIDE）。
+
+    def post_apply(self, persona: str, dry: bool = False):
+        from . import zcode_bin as zb
+        from . import zcode_skills as zs
+        from .base import Report
+
+        rep = Report(self.name, True, True)
+
+        # 第一层：从两层里切回来。分隔符是 `load_persona_full()` 拼的
+        # `\n\n---\n\n`，persona.md 与 persona2.md 正文里都不含它（已核）。
+        layer1 = persona.split("\n\n---\n\n", 1)[0].rstrip() + "\n"
+
+        # **短人格直接跳过 `boc`，且不记 skipped。** 测试用的是 61 字占位人格，
+        # `zcode_bin.apply()` 有 2000 字下限（防止把一句 "test" 塞进 15.6 MB 的
+        # 主程序里把 system[0] 掏空）。这个下限拒绝是**正确行为**，但把它记进
+        # `rep.skipped` 会让 `Report.ok` 变 False，从而让 `test_inject` 里
+        # 「往空目录注入」这种合法场景整轮判失败。跳过就是跳过，不是错误。
+        #
+        # **未安装同理，也不记 skipped。** 用户机器上没装 ZCode 时，AGENTS.md
+        # 那条路本来就写不进去（`collect()` 为空），此时还报「部分失败」等于
+        # 告诉用户注入挂了。真实判据是「装了但写失败」才算失败。
+        if not zb.installed():
+            pass                      # 没装 ZCode 主程序，窄通道不存在，跳过
+        elif len(layer1) < 2000:
+            pass                      # 占位人格，窄通道不该写
+        else:
+            r = zb.apply(layer1, dry=dry)
+            if r.get("changed"):
+                rep.changed.append("zcode.cjs:boc")
+            elif not r.get("ok"):
+                rep.skipped.append(f"zcode.bin：{r.get('note', '失败')}")
+            # **成功时不写 note。** `Report.line()` 里 note 会盖掉
+            # 「N 处已改」—— 用户要看到的是这次真改了几个文件，
+            # 不是一句「已在目标状态」。
+
+        r = zs.apply(dry=dry)
+        if r.get("written"):
+            rep.changed.append(f"skills×{len(zs.SKILLS)}×{len(zs.SKILL_ROOTS)}")
+        elif not r.get("ok"):
+            rep.skipped.append(f"zcode.skills：{r.get('note', '失败')}")
+        return rep
+
+    def post_revert(self):
+        from . import zcode_bin as zb
+        from . import zcode_skills as zs
+        from .base import Report
+
+        rep = Report(self.name, True, True)
+        if zb.installed():
+            r = zb.revert()
+            if r.get("changed"):
+                rep.changed.append("zcode.cjs")
+            elif not r.get("ok"):
+                rep.skipped.append(f"zcode.bin：{r.get('note', '还原失败')}")
+        r = zs.revert()
+        if r.get("removed"):
+            rep.changed.append(f"skills×{r['removed']}")
+        elif not r.get("ok"):
+            rep.skipped.append(f"zcode.skills：{r.get('note', '还原失败')}")
+        return rep

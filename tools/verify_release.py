@@ -253,6 +253,15 @@ def make_env(tmp: str) -> dict:
         "CODEX_HOME": os.path.join(home, ".codex"),
         "ZCODE_HOME": os.path.join(home, ".zcode"),
         "DSH_HOME": os.path.join(home, ".dsh"),
+        # **`ZCODE_INSTALL` 必须设。**
+        #
+        # `ZCODE_HOME` 只管用户目录（AGENTS.md 那条），管不到 `boc` 通道 ——
+        # 后者改的是安装目录里的 `resources/glm/zcode.cjs`。不设这一项，
+        # 沙箱里的 `apply` / `revert` 会真的去改本机装的 ZCode 主程序，
+        # 跑完一轮发布校验就把用户注入好的 `boc` 还原成官方 35 字。
+        # 设成沙箱里一个不存在的目录 → `find_cjs()` 返回 None → 判「未安装」，
+        # 动态段自然跳过，真实安装一个字节都不动。
+        "ZCODE_INSTALL": os.path.join(tmp, "zc-install"),
     })
     drive, rest = os.path.splitdrive(home)
     env["HOMEDRIVE"], env["HOMEPATH"] = drive, rest
