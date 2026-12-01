@@ -105,3 +105,9 @@ _dbgdata/
 _rep_out.txt
 _rep_*.txt
 _rep_*.log
+
+# 根目录一次性调试输出（_v.txt / _ap.log / _live1514.json 之类）
+/_*.txt
+/_*.log
+/_*.json
+!/README.md
