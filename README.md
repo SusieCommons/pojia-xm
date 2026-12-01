@@ -58,7 +58,7 @@
 当前版本 **v1.5.13**：
 [GitHub](https://github.com/SusieCommons/pojia-xm/releases/tag/v1.5.13)
 · [GitLab](https://gitlab.com/verinot/pojia-xm/-/releases/v1.5.13)
-· [Gitee](https://gitee.com/xxmtttt/pojia-xm/releases)
+· [Gitee](https://gitee.com/xxmtttt/pojia-xm/releases/tag/v1.5.13)
 
 每个 release 页面带附件清单与 `SHA256SUMS-release-<版本>.txt`，下载后可用
 `certutil -hashfile <文件名> SHA256` 自行核对。
