@@ -456,7 +456,8 @@ python tools/verify_release.py
 ## 从源码跑
 
 ```bash
-git clone https://github.com/SusieCommons/pojia-xm
+git clone https://github.com/SusieCommons/pojia-xm      # 主仓
+git clone https://gitlab.com/verinot/pojia-xm          # 镜像，国内更快
 cd pojia-xm
 python -m pip install -r requirements.txt
 python app.py
