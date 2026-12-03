@@ -32,6 +32,20 @@ GT_REPO = "xxmtttt/pojia-xm"
 #   Gitee   发行版资产（attach_files），单附件 100MB
 MIRRORS = ("GitHub", "GitLab", "Gitee")
 
+#: GitHub 匿名 API 只有 60 次/小时，多跑几遍就 403 rate limit。
+#: token 依次从环境变量、用户配置目录取；都没有就按匿名跑，但要把
+#: 「限流」和「发行版真缺」区分开 —— 否则会把限流误报成缺项。
+GH_TOKEN_FILE = Path.home() / ".xiaoxiongmao" / "github-token.txt"
+
+
+def gh_token() -> str:
+    t = (os.environ.get("GITHUB_TOKEN") or "").strip()
+    if t:
+        return t
+    if GH_TOKEN_FILE.is_file():
+        return GH_TOKEN_FILE.read_text(encoding="utf-8").strip()
+    return ""
+
 
 def get(url: str, token: str = "") -> tuple[int, object]:
     h = dict(UA)
@@ -60,12 +74,16 @@ def version_from_source() -> str:
 def gh_release(tag: str, token: str) -> dict:
     s, j = get(f"https://api.github.com/repos/{GH_REPO}/releases/tags/{tag}", token)
     if s != 200 or not isinstance(j, dict):
-        return {"ok": False, "err": f"HTTP {s} {j}"}
+        hint = ""
+        if s == 403 and isinstance(j, str) and "rate limit" in j.lower():
+            hint = "（匿名 API 配额用尽：设 GITHUB_TOKEN，或写 " + str(GH_TOKEN_FILE) + "）"
+        return {"ok": False, "err": f"HTTP {s} {j}{hint}"}
     assets = {}
     for a in j.get("assets", []):
         assets[a["name"]] = {"size": a.get("size"), "url": a.get("browser_download_url"),
                              "digest": a.get("digest") or ""}
     return {"ok": True, "page": j.get("html_url"), "assets": assets}
+
 
 
 def gl_release(tag: str) -> dict:
@@ -111,7 +129,7 @@ def main() -> int:
     sums_name = f"SHA256SUMS-release-{ver}.txt"
     print(f"核对 {tag}   exe={exe_name}")
 
-    gh = gh_release(tag, os.environ.get("GITHUB_TOKEN", ""))
+    gh = gh_release(tag, gh_token())
     gl = gl_release(tag)
     gt = gt_release(tag)
 
