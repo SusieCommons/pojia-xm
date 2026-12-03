@@ -1,7 +1,8 @@
 # 构建产物
 build/
 dist/
-# 临时打包目录：PyInstaller 的 workpath 里是绝对路径 TOC，会被门禁拦
+# PyInstaller 输出目录：dist1514 / _wp1514 这种带版本后缀的也要拦
+dist1*/
 _dist*/
 _wp*/
 *.exe

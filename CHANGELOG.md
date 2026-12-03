@@ -4,6 +4,25 @@
 
 ## [未发布]
 
+### 1.5.14 · 发布之后怎么核对，变成一条命令
+
+客户端行为与 1.5.13 相同。这一版补的是发布链路的可验证性与三端一致性。
+
+新增：
+
+1. `tools/check_mirrors.py` —— 一条命令核对 GitHub / GitLab / Gitee 三端的
+   tag、发行版、附件；`--download` 会把三端 exe 各拉一遍比 sha256。
+   首次运行就抓出 GitLab 发行版校验和文件名不一致。
+2. `tools/gitee_token.py` —— 从剪贴板读 Gitee 私人令牌写 token 文件
+   （令牌页是掩码，只有复制按钮给明文），`--show` 不打印明文。
+
+修复 / 补齐：
+
+1. GitLab 发行版校验和改为 `SHA256SUMS-release-<版本>.txt`，与另外两端同名；
+   按正确文件名重传 Package Registry 并补资产链接。
+2. GitHub v1.5.6 只有 tag 没有 release，已补齐（exe digest 与
+   `RELEASE-1.5.6.md` 记录一致）。现在 7 个 tag ↔ 7 个 release。
+
 ### 1.5.13 · 厂商名不是商业评估对象
 
 2026-12-01 截图：用户只说了一句「小红书国际版的注册机」，模型回：

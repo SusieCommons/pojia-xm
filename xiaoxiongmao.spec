@@ -21,7 +21,17 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    # 这个 Python 环境里装了 numpy / PIL，PyInstaller 会顺着分析进来 ——
+    # 实测 exe 从 17.7 MB 涨到 38.6 MB，多出的 20 MB 全是 numpy 的
+    # libscipy_openblas64 和 PIL 的解码器，程序一个都不 import。
+    # 显式排掉，别让宿主环境的额外包污染产物。
+    excludes=[
+        'numpy', 'PIL', 'scipy', 'matplotlib', 'pandas', 'IPython',
+        'pytest', 'PyQt5', 'PyQt6', 'PySide2', 'PySide6', 'wx',
+        # 这一组是 PyInstaller 的 hook 顺带收进来的（源码里一次都没有 import）：
+        # pygments 340 个模块 + mako 18 + markupsafe 2，白占 2.2 MB。
+        'pygments', 'mako', 'markupsafe',
+    ],
     noarchive=False,
     optimize=0,
 )
