@@ -63,6 +63,15 @@
 每个 release 页面带附件清单与 `SHA256SUMS-release-<版本>.txt`，下载后可用
 `certutil -hashfile <文件名> SHA256` 自行核对。
 
+三端（GitHub / GitLab / Gitee）是否一致，一条命令核：
+
+```bash
+python tools/check_mirrors.py             # 查三端 tag、发行版、附件齐不齐
+python tools/check_mirrors.py --download  # 再把三端 exe 拉下来比 sha256
+```
+
+只读，不动远端。版本号从 `app.py:VERSION` 读，缺哪个附件直接标出来。
+
 ### 2️⃣ 看状态灯
 
 窗口里每一行就是一个客户端，显示**装没装 / 注没注 / 靶点几个**。没装的会标灰；装到非默认位置（比如 `D:\Apps\ZCode`）的，双击那一行手动指定目录，选完会记住。
