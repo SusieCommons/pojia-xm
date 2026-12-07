@@ -15,6 +15,13 @@ GitHub 要求 tag 与 release 一一对应（缺一个算失败），GitLab / Gi
 修 `--all` 的版本排序：原先 `sorted(tags)[-1]` 按字典序，`v1.5.8` 会盖过 `v1.5.14`
 被当成最新版。改为按 `(major, minor, patch)` 数值比较。
 
+修 `--all` 把接口抖动当结论：GitLab 公开接口间歇 429，取不到就返回空列表，
+会报「缺 9 个 tag」。现在取数层重试三次，仍失败整轮不判、退出码 2。
+
+修 `--download` 耗时：匿名下 GitLab Package Registry 291 秒，整轮超过十分钟。
+GitHub asset 有 `digest`、GitLab package_files 有 `file_sha256`，都是服务端
+sha256，改为直接用；只有 Gitee 真下载。整轮降到 16 秒。
+
 README 自检段补 `--all` 用法与两套判定标准的说明。
 
 ### 1.5.14 · 发布之后怎么核对，变成一条命令

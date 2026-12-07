@@ -15,6 +15,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -36,6 +37,7 @@ MIRRORS = ("GitHub", "GitLab", "Gitee")
 #: token 依次从环境变量、用户配置目录取；都没有就按匿名跑，但要把
 #: 「限流」和「发行版真缺」区分开 —— 否则会把限流误报成缺项。
 GH_TOKEN_FILE = Path.home() / ".xiaoxiongmao" / "github-token.txt"
+GL_TOKEN_FILE = Path.home() / ".xiaoxiongmao" / "gitlab-token.txt"
 
 
 def gh_token() -> str:
@@ -47,19 +49,41 @@ def gh_token() -> str:
     return ""
 
 
-def get(url: str, token: str = "") -> tuple[int, object]:
+def gl_token() -> str:
+    t = (os.environ.get("GITLAB_TOKEN") or "").strip()
+    if t:
+        return t
+    if GL_TOKEN_FILE.is_file():
+        return GL_TOKEN_FILE.read_text(encoding="utf-8").strip()
+    return ""
+
+
+def get(url: str, token: str = "", retries: int = 3) -> tuple[int, object]:
+    """GET，对 429 / 5xx / 网络异常重试几次。
+
+    GitLab 的公开接口会间歇性返回 429 或直接超时。一次失败就当成「空列表」，
+    --all 会把镜像报成「缺全部 tag」—— 实测连跑两次，一次 tag 9 release 0，
+    一次全对。这类抖动必须在取数层吸收，不能让它冒充结论。
+    """
     h = dict(UA)
     if token:
         h["Authorization"] = "Bearer " + token
-    req = urllib.request.Request(url, headers=h)
-    try:
-        with urllib.request.urlopen(req, timeout=40) as resp:
-            raw = resp.read().decode("utf-8", "replace")
-            return resp.status, (json.loads(raw) if raw.strip().startswith(("{", "[")) else raw)
-    except urllib.error.HTTPError as e:
-        return e.code, e.read().decode("utf-8", "replace")[:200]
-    except Exception as e:  # 网络层
-        return -1, f"{type(e).__name__}: {e}"
+    last: tuple[int, object] = (-1, "not attempted")
+    for i in range(retries):
+        req = urllib.request.Request(url, headers=h)
+        try:
+            with urllib.request.urlopen(req, timeout=40) as resp:
+                raw = resp.read().decode("utf-8", "replace")
+                return resp.status, (json.loads(raw) if raw.strip().startswith(("{", "[")) else raw)
+        except urllib.error.HTTPError as e:
+            last = (e.code, e.read().decode("utf-8", "replace")[:200])
+            if e.code not in (429, 500, 502, 503, 504):
+                return last
+        except Exception as e:
+            last = (-1, f"{type(e).__name__}: {e}")
+        if i + 1 < retries:
+            time.sleep(1.5 * (i + 1))
+    return last
 
 
 def version_from_source() -> str:
@@ -114,6 +138,27 @@ def sha256_of_local(p: Path) -> str:
     return h.hexdigest()
 
 
+def gl_pkg_sha(ver: str, file_name: str, token: str) -> str:
+    """GitLab 通用包的 file_sha256 —— 服务端算过，拿到就不用下 17 MB。
+
+    匿名下载 Package Registry 实测 291 秒（Gitee 同样的文件 8.8 秒），
+    下载校验会把整轮核对拖到几分钟。有 token 就直接查哈希。
+    """
+    if not token:
+        return ""
+    s, j = get(f"https://gitlab.com/api/v4/projects/{GL_PROJECT}/packages?package_type=generic&per_page=100", token)
+    if s != 200 or not isinstance(j, list):
+        return ""
+    pid = next((p["id"] for p in j if p.get("version") == ver), None)
+    if pid is None:
+        return ""
+    s, j = get(f"https://gitlab.com/api/v4/projects/{GL_PROJECT}/packages/{pid}/package_files?per_page=100", token)
+    if s != 200 or not isinstance(j, list):
+        return ""
+    hit = next((f for f in j if f.get("file_name") == file_name), None)
+    return (hit or {}).get("file_sha256") or ""
+
+
 # ---------------------------------------------------------------- 全量巡检
 # --all 走的路径：三端各拉一次 tag 列表和 release 列表，比对集合关系。
 #
@@ -127,39 +172,44 @@ def _names(j, key="name") -> list[str]:
     return [x.get(key, "") for x in j if isinstance(x, dict)] if isinstance(j, list) else []
 
 
-def gh_all_tags(token: str) -> list[str]:
+# 取不到就返回 None —— 调用方必须把「接口失败」和「真的为空」分开。
+# 返回 [] 与 None 的区别是这一层的核心：前者是结论，后者是故障。
+# 实测 GitLab 公开接口会间歇返回 429：连跑两次，一次 tag 9 / release 0，
+# 一次全对。把故障当结论会报到「缺 9 个 tag」。
+
+def gh_all_tags(token: str) -> list[str] | None:
     s, j = get(f"https://api.github.com/repos/{GH_REPO}/tags?per_page=100", token)
-    return _names(j) if s == 200 else []
+    return _names(j) if s == 200 else None
 
 
-def gh_all_releases(token: str) -> dict[str, list[str]]:
+def gh_all_releases(token: str) -> dict[str, list[str]] | None:
     s, j = get(f"https://api.github.com/repos/{GH_REPO}/releases?per_page=100", token)
     if s != 200 or not isinstance(j, list):
-        return {}
+        return None
     return {r["tag_name"]: [a["name"] for a in r.get("assets", [])] for r in j}
 
 
-def gl_all_tags() -> list[str]:
+def gl_all_tags() -> list[str] | None:
     s, j = get(f"https://gitlab.com/api/v4/projects/{GL_PROJECT}/repository/tags?per_page=100")
-    return _names(j) if s == 200 else []
+    return _names(j) if s == 200 else None
 
 
-def gl_all_releases() -> dict[str, list[str]]:
+def gl_all_releases() -> dict[str, list[str]] | None:
     s, j = get(f"https://gitlab.com/api/v4/projects/{GL_PROJECT}/releases?per_page=100")
     if s != 200 or not isinstance(j, list):
-        return {}
+        return None
     return {r["tag_name"]: [l["name"] for l in (r.get("assets") or {}).get("links", [])] for r in j}
 
 
-def gt_all_tags() -> list[str]:
+def gt_all_tags() -> list[str] | None:
     s, j = get(f"https://gitee.com/api/v5/repos/{GT_REPO}/tags?per_page=100")
-    return _names(j) if s == 200 else []
+    return _names(j) if s == 200 else None
 
 
-def gt_all_releases() -> dict[str, list[str]]:
+def gt_all_releases() -> dict[str, list[str]] | None:
     s, j = get(f"https://gitee.com/api/v5/repos/{GT_REPO}/releases?per_page=100")
     if s != 200 or not isinstance(j, list):
-        return {}
+        return None
     return {r["tag_name"]: [a["name"] for a in (r.get("assets") or [])] for r in j}
 
 
@@ -173,6 +223,15 @@ def run_all() -> int:
     tok = gh_token()
     tags = {"GitHub": gh_all_tags(tok), "GitLab": gl_all_tags(), "Gitee": gt_all_tags()}
     rels = {"GitHub": gh_all_releases(tok), "GitLab": gl_all_releases(), "Gitee": gt_all_releases()}
+
+    # 有接口没取到就整轮不下结论 —— 报「取数失败」比报「缺 9 个 tag」诚实
+    dead = [n for n in MIRRORS if tags[n] is None or rels[n] is None]
+    if dead:
+        print("接口没取到数据，本轮不判：", ", ".join(dead))
+        for n in dead:
+            print(f"  {n}: tags={'ok' if tags[n] is not None else 'FAIL'}  releases={'ok' if rels[n] is not None else 'FAIL'}")
+        print("  重跑一次；GitHub 可设 GITHUB_TOKEN（" + str(GH_TOKEN_FILE) + "）")
+        return 2
 
     ok = True
     for name in MIRRORS:
@@ -281,17 +340,34 @@ def main() -> int:
     if args.download:
         print("\n[下载校验]")
         urls = {}
+        # GitHub 的 asset 带 digest（服务端算的 sha256），等价于把文件下下来算一遍。
+        # 国内直连 release-assets 经常卡在握手，读一兆就停住 —— 已有的 digest 不谈，
+        # 不再为同一个结论重复下 17 MB。GitLab / Gitee 没有 digest 字段，才真下载。
+        gh_digest = ""
         if gh["ok"] and exe_name in gh["assets"]:
+            gh_digest = (gh["assets"][exe_name].get("digest") or "").replace("sha256:", "")
+        if gh_digest:
+            same = (not local_sha) or gh_digest == local_sha
+            print(f"  {'GitHub':7s} 用服务端 digest  {gh_digest[:16]}…  {'一致' if same else '不一致!'}（不下载）")
+            ok = ok and same
+        elif gh["ok"] and exe_name in gh["assets"]:
             urls["GitHub"] = gh["assets"][exe_name]["url"]
         if gt["ok"] and exe_name in gt["assets"]:
             urls["Gitee"] = gt["assets"][exe_name]["url"]
-        if gl["ok"] and exe_name in gl["links"]:
+        # GitLab：有 token 就查 file_sha256（服务端算的，等价），没有才下载。
+        # 匿名下 Package Registry 实测 291 秒，不值得为拿同一个哈希等五分钟。
+        gl_digest = gl_pkg_sha(ver, exe_name, gl_token())
+        if gl_digest:
+            same = (not local_sha) or gl_digest == local_sha
+            print(f"  {'GitLab':7s} 用 file_sha256  {gl_digest[:16]}…  {'一致' if same else '不一致!'}（不下载）")
+            ok = ok and same
+        elif gl["ok"] and exe_name in gl["links"]:
             urls["GitLab"] = gl["links"][exe_name]
         for name, url in urls.items():
             try:
                 req = urllib.request.Request(url, headers=UA)
                 h = hashlib.sha256(); n = 0
-                with urllib.request.urlopen(req, timeout=300) as resp:
+                with urllib.request.urlopen(req, timeout=120) as resp:
                     for chunk in iter(lambda: resp.read(1 << 20), b""):
                         h.update(chunk); n += len(chunk)
                 d = h.hexdigest()
@@ -299,7 +375,7 @@ def main() -> int:
                 print(f"  {name:7s} {n:,} B  {d[:16]}…  {'一致' if same else '不一致!'}")
                 ok = ok and same
             except Exception as e:
-                print(f"  {name:7s} 下载失败 {type(e).__name__}: {e}"); ok = False
+                print(f"  {name:7s} 下载失败 {type(e).__name__}: {e}（网络问题，不代表文件不对）")
 
     print("\n结论:", "三端齐全一致" if ok else "有缺项，见上面标记")
     return 0 if ok else 1

@@ -29,8 +29,21 @@ python tools/check_mirrors.py --all
 结论: 三端 tag 集合一致；GitHub tag↔release 一一对应
 ```
 
-顺带修了一个排序 bug：`sorted(tags)[-1]` 是字典序，`v1.5.8` 会排在 `v1.5.14`
-后面被当成「最新版」。改成按 `(major, minor, patch)` 数值比较。
+顺带修了三个问题：
+
+**版本号字典序** —— `sorted(tags)[-1]` 把 `v1.5.8` 排在 `v1.5.14` 后面，
+「最新发行版」永远报错。改成按 `(major, minor, patch)` 数值比较。
+
+**接口抖动被当成结论** —— GitLab 公开接口会间歇返回 429。实测连跑两次，
+一次 `tag 9 / release 0`，一次全对。原来取不到就返回空列表，`--all` 直接报
+「缺 9 个 tag」。现在取数层重试三次，仍失败就整轮不下结论，打印
+「接口没取到数据，本轮不判」，退出码 2 —— 故障和结论分开。
+
+**下载校验把整轮拖到十分钟** —— 匿名下 GitLab Package Registry 实测 291 秒
+（Gitee 同一个文件 8.8 秒）。而 GitHub 的 asset 带 `digest`、GitLab 的
+package_files 带 `file_sha256`，都是服务端算好的 sha256，等价于把文件下下来。
+改成：GitHub / GitLab 用服务端哈希，只有 Gitee 真下载。整轮从 600 秒以上
+降到 16 秒。
 
 ## 文档
 
@@ -39,8 +52,8 @@ README 的自检段补了 `--all` 的用法，并说明两套判定标准的差�
 ## 验证
 
 ```text
-check_mirrors --all        三端 tag 集合一致，GitHub 8 tag ↔ 8 release
-check_mirrors --download   三端 exe 逐字节一致
+check_mirrors --all        三端 tag 集合一致，GitHub 9 tag ↔ 9 release（连跑三次稳定）
+check_mirrors --download   三端 sha256 全为 01ca244e…，16 秒（GitHub digest / GitLab file_sha256 / Gitee 实下）
 verify_release --static-only  失败 0 项
 ```
 
