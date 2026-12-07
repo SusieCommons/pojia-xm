@@ -55,10 +55,10 @@
 
 单文件 exe，**电脑上不用装 Python**，放哪都行（桌面就行）。
 
-当前版本 **v1.5.14**：
-[GitHub](https://github.com/SusieCommons/pojia-xm/releases/tag/v1.5.14)
-· [GitLab](https://gitlab.com/verinot/pojia-xm/-/releases/v1.5.14)
-· [Gitee](https://gitee.com/xxmtttt/pojia-xm/releases/tag/v1.5.14)
+当前版本 **v1.5.15**：
+[GitHub](https://github.com/SusieCommons/pojia-xm/releases/tag/v1.5.15)
+· [GitLab](https://gitlab.com/verinot/pojia-xm/-/releases/v1.5.15)
+· [Gitee](https://gitee.com/xxmtttt/pojia-xm/releases/tag/v1.5.15)
 
 每个 release 页面带附件清单与 `SHA256SUMS-release-<版本>.txt`，下载后可用
 `certutil -hashfile <文件名> SHA256` 自行核对。
@@ -66,11 +66,14 @@
 三端（GitHub / GitLab / Gitee）是否一致，一条命令核：
 
 ```bash
-python tools/check_mirrors.py             # 查三端 tag、发行版、附件齐不齐
+python tools/check_mirrors.py             # 查当前版本：三端 tag、发行版、附件齐不齐
 python tools/check_mirrors.py --download  # 再把三端 exe 拉下来比 sha256
+python tools/check_mirrors.py --all       # 巡检全部版本：三端 tag 集合、GitHub tag↔release
 ```
 
 只读，不动远端。版本号从 `app.py:VERSION` 读，缺哪个附件直接标出来。
+`--all` 里 GitHub 按主仓标准判（tag 与 release 必须一一对应），GitLab / Gitee
+按镜像标准判（tag 要全，发行版只要求最新版）。
 
 ### 2️⃣ 看状态灯
 

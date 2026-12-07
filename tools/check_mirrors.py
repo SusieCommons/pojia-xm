@@ -114,11 +114,107 @@ def sha256_of_local(p: Path) -> str:
     return h.hexdigest()
 
 
+# ---------------------------------------------------------------- 全量巡检
+# --all 走的路径：三端各拉一次 tag 列表和 release 列表，比对集合关系。
+#
+# 判定标准分两种，因为三个仓库的角色不同：
+#   GitHub  主仓 —— tag 与 release 必须一一对应，缺一个算失败
+#   GitLab / Gitee 镜像 —— tag 必须全（clone 得下来），release 只保证最新版
+#                  （镜像不补历史发行版是正常的，只报告不判失败）
+# 跨端 tag 集合必须一致，少了就是漏推。
+
+def _names(j, key="name") -> list[str]:
+    return [x.get(key, "") for x in j if isinstance(x, dict)] if isinstance(j, list) else []
+
+
+def gh_all_tags(token: str) -> list[str]:
+    s, j = get(f"https://api.github.com/repos/{GH_REPO}/tags?per_page=100", token)
+    return _names(j) if s == 200 else []
+
+
+def gh_all_releases(token: str) -> dict[str, list[str]]:
+    s, j = get(f"https://api.github.com/repos/{GH_REPO}/releases?per_page=100", token)
+    if s != 200 or not isinstance(j, list):
+        return {}
+    return {r["tag_name"]: [a["name"] for a in r.get("assets", [])] for r in j}
+
+
+def gl_all_tags() -> list[str]:
+    s, j = get(f"https://gitlab.com/api/v4/projects/{GL_PROJECT}/repository/tags?per_page=100")
+    return _names(j) if s == 200 else []
+
+
+def gl_all_releases() -> dict[str, list[str]]:
+    s, j = get(f"https://gitlab.com/api/v4/projects/{GL_PROJECT}/releases?per_page=100")
+    if s != 200 or not isinstance(j, list):
+        return {}
+    return {r["tag_name"]: [l["name"] for l in (r.get("assets") or {}).get("links", [])] for r in j}
+
+
+def gt_all_tags() -> list[str]:
+    s, j = get(f"https://gitee.com/api/v5/repos/{GT_REPO}/tags?per_page=100")
+    return _names(j) if s == 200 else []
+
+
+def gt_all_releases() -> dict[str, list[str]]:
+    s, j = get(f"https://gitee.com/api/v5/repos/{GT_REPO}/releases?per_page=100")
+    if s != 200 or not isinstance(j, list):
+        return {}
+    return {r["tag_name"]: [a["name"] for a in (r.get("assets") or [])] for r in j}
+
+
+def _vkey(tag: str) -> tuple[int, int, int]:
+    """按版本号排序。直接 sorted() 是字典序，v1.5.8 会排在 v1.5.14 后面。"""
+    m = re.match(r"v?(\d+)\.(\d+)\.(\d+)", tag)
+    return tuple(int(x) for x in m.groups()) if m else (0, 0, 0)
+
+
+def run_all() -> int:
+    tok = gh_token()
+    tags = {"GitHub": gh_all_tags(tok), "GitLab": gl_all_tags(), "Gitee": gt_all_tags()}
+    rels = {"GitHub": gh_all_releases(tok), "GitLab": gl_all_releases(), "Gitee": gt_all_releases()}
+
+    ok = True
+    for name in MIRRORS:
+        t, r = set(tags[name]), set(rels[name])
+        missing = sorted(t - r, key=_vkey)
+        print(f"\n[{name}]  tag {len(t)}  release {len(r)}")
+        if name == "GitHub":
+            print("  tag 无 release:", missing or "无")
+            if missing:
+                ok = False
+            extra = sorted(r - t, key=_vkey)
+            if extra:
+                print("  release 无 tag:", extra); ok = False
+        else:
+            # 镜像只发最新版是正常的，列出来但不判失败
+            print("  tag 无 release:", missing or "无", "（镜像不补历史发行版，正常）" if missing else "")
+        if r:
+            newest = max(r, key=_vkey)
+            print(f"  最新发行版 {newest}: {len(rels[name][newest])} 个资产 {rels[name][newest]}")
+
+    # 跨端 tag 集合
+    union = set().union(*tags.values())
+    print("\n[跨端]")
+    for name in MIRRORS:
+        miss = sorted(union - set(tags[name]), key=_vkey)
+        print(f"  {name} 缺 tag:", miss or "无")
+        if miss:
+            ok = False
+    print("\n结论:", "三端 tag 集合一致" + ("；GitHub tag↔release 一一对应" if ok else "；有缺项，见上"))
+    return 0 if ok else 1
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--ver", default="")
+    ap.add_argument("--all", action="store_true", help="巡检三端全部 tag 与发行版的对应关系")
     ap.add_argument("--download", action="store_true", help="下载三端 exe 比 sha256（慢，~53MB）")
     args = ap.parse_args()
+
+    if args.all:
+        return run_all()
+
 
     ver = args.ver or version_from_source()
     if not ver:
