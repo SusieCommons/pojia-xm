@@ -55,10 +55,10 @@
 
 单文件 exe，**电脑上不用装 Python**，放哪都行（桌面就行）。
 
-当前版本 **v1.5.15**：
-[GitHub](https://github.com/SusieCommons/pojia-xm/releases/tag/v1.5.15)
-· [GitLab](https://gitlab.com/verinot/pojia-xm/-/releases/v1.5.15)
-· [Gitee](https://gitee.com/xxmtttt/pojia-xm/releases/tag/v1.5.15)
+当前版本 **v1.5.16**：
+[GitHub](https://github.com/SusieCommons/pojia-xm/releases/tag/v1.5.16)
+· [GitLab](https://gitlab.com/verinot/pojia-xm/-/releases/v1.5.16)
+· [Gitee](https://gitee.com/xxmtttt/pojia-xm/releases/tag/v1.5.16)
 
 每个 release 页面带附件清单与 `SHA256SUMS-release-<版本>.txt`，下载后可用
 `certutil -hashfile <文件名> SHA256` 自行核对。
@@ -67,8 +67,9 @@
 
 ```bash
 python tools/check_mirrors.py             # 查当前版本：三端 tag、发行版、附件齐不齐
-python tools/check_mirrors.py --download  # 再把三端 exe 拉下来比 sha256
+python tools/check_mirrors.py --download  # 三端 sha256 对照（GitHub/GitLab 用服务端哈希）
 python tools/check_mirrors.py --all       # 巡检全部版本：三端 tag 集合、GitHub tag↔release
+python tools/check_version_refs.py        # 发版前：所有版本号落点是否都等于 app.py:VERSION
 ```
 
 只读，不动远端。版本号从 `app.py:VERSION` 读，缺哪个附件直接标出来。
