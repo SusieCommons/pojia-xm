@@ -1,0 +1,67 @@
+name: release
+
+# 不走 PAT 的发行版通道。
+#
+# 2026-12 起本地 GitHub PAT 被 revoke（API 返回 401 Bad credentials），
+# 没法用 REST API 建 release；但 Actions 自带的 GITHUB_TOKEN 还在。
+# 这个 workflow 只做一件事：把当前 app.py:VERSION 对应的 exe 从 GitLab
+# 公开镜像取下来，核对 sha256，在 GitHub 补建 release 并挂上 exe 和
+# SHA256SUMS。
+#
+# 触发条件写成「改动本文件」或手动 dispatch —— 不是每次 push main 都跑，
+# 免得和正常发版流程打架。
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 取版本号
+        id: v
+        run: |
+          ver=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' app.py)
+          test -n "$ver" || { echo "app.py 里没有 VERSION"; exit 1; }
+          echo "ver=$ver" >> "$GITHUB_OUTPUT"
+          echo "tag=v$ver" >> "$GITHUB_OUTPUT"
+
+      - name: 从 GitLab 镜像取 exe 与校验和
+        env:
+          VER: ${{ steps.v.outputs.ver }}
+        run: |
+          base="https://gitlab.com/api/v4/projects/89706659/packages/generic/xm/$VER"
+          curl -fsSL -o "xiaoxiongmao-pojia-$VER.exe" "$base/xiaoxiongmao-pojia-$VER.exe"
+          curl -fsSL -o "SHA256SUMS-release-$VER.txt" "$base/SHA256SUMS-release-$VER.txt"
+          ls -l "xiaoxiongmao-pojia-$VER.exe" "SHA256SUMS-release-$VER.txt"
+
+      - name: 核对 sha256
+        env:
+          VER: ${{ steps.v.outputs.ver }}
+        run: sha256sum -c "SHA256SUMS-release-$VER.txt"
+
+      - name: 建发行版
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VER: ${{ steps.v.outputs.ver }}
+          TAG: ${{ steps.v.outputs.tag }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release $TAG 已存在，跳过"
+            exit 0
+          fi
+          gh release create "$TAG" \
+            "xiaoxiongmao-pojia-$VER.exe" \
+            "SHA256SUMS-release-$VER.txt" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$VER" \
+            --notes-file "RELEASE-$VER.md"

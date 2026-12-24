@@ -38,7 +38,8 @@ def token() -> str:
 
 
 def check(tok: str) -> bool:
-    r = requests.get(f"{API}", headers=UA, timeout=40)
+    # 仓库 2026-12 起是私有的：不带 token 读仓库接口一律 404（Not Found Project）
+    r = requests.get(f"{API}", params={"access_token": tok}, headers=UA, timeout=40)
     if r.status_code != 200:
         print("仓库不可读", r.status_code, r.text[:120])
         return False
