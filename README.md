@@ -55,10 +55,10 @@
 
 单文件 exe，**电脑上不用装 Python**，放哪都行（桌面就行）。
 
-当前版本 **v1.5.16**：
-[GitHub](https://github.com/SusieCommons/pojia-xm/releases/tag/v1.5.16)
-· [GitLab](https://gitlab.com/verinot/pojia-xm/-/releases/v1.5.16)
-· [Gitee](https://gitee.com/xxmtttt/pojia-xm/releases/tag/v1.5.16)
+当前版本 **v1.5.17**：
+[GitHub](https://github.com/SusieCommons/pojia-xm/releases/tag/v1.5.17)
+· [GitLab](https://gitlab.com/verinot/pojia-xm/-/releases/v1.5.17)
+· [Gitee](https://gitee.com/xxmtttt/pojia-xm/releases/tag/v1.5.17)
 
 每个 release 页面带附件清单与 `SHA256SUMS-release-<版本>.txt`，下载后可用
 `certutil -hashfile <文件名> SHA256` 自行核对。

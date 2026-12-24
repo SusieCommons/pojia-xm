@@ -38,6 +38,7 @@ MIRRORS = ("GitHub", "GitLab", "Gitee")
 #: 「限流」和「发行版真缺」区分开 —— 否则会把限流误报成缺项。
 GH_TOKEN_FILE = Path.home() / ".xiaoxiongmao" / "github-token.txt"
 GL_TOKEN_FILE = Path.home() / ".xiaoxiongmao" / "gitlab-token.txt"
+GT_TOKEN_FILE = Path.home() / ".xiaoxiongmao" / "gitee-token.txt"
 
 
 def gh_token() -> str:
@@ -56,6 +57,36 @@ def gl_token() -> str:
     if GL_TOKEN_FILE.is_file():
         return GL_TOKEN_FILE.read_text(encoding="utf-8").strip()
     return ""
+
+
+def gt_token() -> str:
+    t = (os.environ.get("GITEE_TOKEN") or "").strip()
+    if t:
+        return t
+    if GT_TOKEN_FILE.is_file():
+        return GT_TOKEN_FILE.read_text(encoding="utf-8").strip()
+    return ""
+
+
+def _gh(path: str, token: str) -> tuple[int, object]:
+    """GitHub 取数：token 失效（401）就退回匿名再试一次。
+
+    实测 GitHub 改密码后旧 PAT 会被 revoke —— 一直发 401，连「仓库匿名可读」
+    这个事实都被盖掉（带坏 token 的请求比不带还差）。退一步匿名仍能读
+    （60 次/小时），核对不该被一个过期凭据打断。
+    """
+    s, j = get("https://api.github.com" + path, token)
+    if s == 401 and token:
+        s, j = get("https://api.github.com" + path)
+    return s, j
+
+
+def _gt(url: str):
+    """Gitee 读接口带令牌。仓库 2026-12 起是私有的，匿名一律 404。"""
+    t = gt_token()
+    if t:
+        url = url + ("&" if "?" in url else "?") + "access_token=" + t
+    return get(url)
 
 
 def get(url: str, token: str = "", retries: int = 3) -> tuple[int, object]:
@@ -96,7 +127,7 @@ def version_from_source() -> str:
 
 
 def gh_release(tag: str, token: str) -> dict:
-    s, j = get(f"https://api.github.com/repos/{GH_REPO}/releases/tags/{tag}", token)
+    s, j = _gh(f"/repos/{GH_REPO}/releases/tags/{tag}", token)
     if s != 200 or not isinstance(j, dict):
         hint = ""
         if s == 403 and isinstance(j, str) and "rate limit" in j.lower():
@@ -121,7 +152,7 @@ def gl_release(tag: str) -> dict:
 
 
 def gt_release(tag: str) -> dict:
-    s, j = get(f"https://gitee.com/api/v5/repos/{GT_REPO}/releases/tags/{tag}")
+    s, j = _gt(f"https://gitee.com/api/v5/repos/{GT_REPO}/releases/tags/{tag}")
     if s != 200 or not isinstance(j, dict):
         return {"ok": False, "err": f"HTTP {s} {j}"}
     assets = {}
@@ -178,12 +209,12 @@ def _names(j, key="name") -> list[str]:
 # 一次全对。把故障当结论会报到「缺 9 个 tag」。
 
 def gh_all_tags(token: str) -> list[str] | None:
-    s, j = get(f"https://api.github.com/repos/{GH_REPO}/tags?per_page=100", token)
+    s, j = _gh(f"/repos/{GH_REPO}/tags?per_page=100", token)
     return _names(j) if s == 200 else None
 
 
 def gh_all_releases(token: str) -> dict[str, list[str]] | None:
-    s, j = get(f"https://api.github.com/repos/{GH_REPO}/releases?per_page=100", token)
+    s, j = _gh(f"/repos/{GH_REPO}/releases?per_page=100", token)
     if s != 200 or not isinstance(j, list):
         return None
     return {r["tag_name"]: [a["name"] for a in r.get("assets", [])] for r in j}
@@ -202,12 +233,12 @@ def gl_all_releases() -> dict[str, list[str]] | None:
 
 
 def gt_all_tags() -> list[str] | None:
-    s, j = get(f"https://gitee.com/api/v5/repos/{GT_REPO}/tags?per_page=100")
+    s, j = _gt(f"https://gitee.com/api/v5/repos/{GT_REPO}/tags?per_page=100")
     return _names(j) if s == 200 else None
 
 
 def gt_all_releases() -> dict[str, list[str]] | None:
-    s, j = get(f"https://gitee.com/api/v5/repos/{GT_REPO}/releases?per_page=100")
+    s, j = _gt(f"https://gitee.com/api/v5/repos/{GT_REPO}/releases?per_page=100")
     if s != 200 or not isinstance(j, list):
         return None
     return {r["tag_name"]: [a["name"] for a in (r.get("assets") or [])] for r in j}
@@ -326,6 +357,9 @@ def main() -> int:
         print("  注意：GitLab 附件 >10MB 走 Package Registry，发行版页面只挂链接")
 
     print("\n[Gitee]")
+    s_repo, j_repo = _gt(f"https://gitee.com/api/v5/repos/{GT_REPO}")
+    if s_repo == 200 and isinstance(j_repo, dict) and j_repo.get("private"):
+        print("  ！仓库当前是私有的：匿名打不开 release 与下载链接（外部用户需登录）")
     if not gt["ok"]:
         print("  发行版缺失:", gt["err"]); ok = False
     else:
@@ -336,6 +370,45 @@ def main() -> int:
                 print(f"  缺附件 {n}"); ok = False
             else:
                 print(f"  {n}  {a.get('size') or '?'} B")
+
+    # 校验和文件本身也要对：里面那行 sha256 必须是 exe 的 sha256，三端这份
+    # 文件必须是同一份内容。只比 exe 的哈希会漏掉「SHA256SUMS 写错/写旧」，
+    # 而用户是拿这个文件去核 exe 的 —— 它错了等于核对链断在最后一步。
+    # 文件只有 97 字节，三端各下一遍没负担（不下 exe）。
+    print("\n[校验和文件]")
+    sums_local = ROOT / "_release" / sums_name
+    sums_bytes = sums_local.read_bytes() if sums_local.is_file() else b""
+    if not sums_bytes:
+        print(f"  本地缺 {sums_name}"); ok = False
+    else:
+        listed = sums_bytes.decode("utf-8", "replace").split()
+        got_sha = listed[0].lower() if listed else ""
+        got_name = listed[-1] if len(listed) > 1 else ""
+        if got_name != exe_name:
+            print(f"  文件名列写的是 {got_name}，应为 {exe_name}"); ok = False
+        elif local_sha and got_sha != local_sha:
+            print(f"  文件里 sha256 {got_sha[:16]}… ≠ exe 实际 {local_sha[:16]}…"); ok = False
+        else:
+            print(f"  本地内容: {got_sha[:16]}…  {got_name}  与 exe 一致")
+
+    sums_urls = {}
+    if gh["ok"] and sums_name in gh["assets"]:
+        sums_urls["GitHub"] = gh["assets"][sums_name]["url"]
+    if gl["ok"] and sums_name in gl["links"]:
+        sums_urls["GitLab"] = gl["links"][sums_name]
+    if gt["ok"] and sums_name in gt["assets"]:
+        sums_urls["Gitee"] = gt["assets"][sums_name]["url"]
+    for name, url in sums_urls.items():
+        try:
+            req = urllib.request.Request(url, headers=UA)
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                b = resp.read()
+            same = (not sums_bytes) or b == sums_bytes
+            print(f"  {name:7s} {len(b):>3} B  {'与本地一致' if same else '与本地不一致!'}")
+            if not same:
+                print(f"    {name} 内容: {b[:90]!r}"); ok = False
+        except Exception as e:
+            print(f"  {name:7s} 下载失败 {type(e).__name__}: {e}（网络问题，不代表文件不对）")
 
     if args.download:
         print("\n[下载校验]")
